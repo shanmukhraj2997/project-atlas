@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import re
 import threading
@@ -320,14 +321,50 @@ class VisionGrounder:
         mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
         mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
 
-        num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
+        num_labels, labels, stats, centroids = cv2.connectedComponentsWithStats(mask)
         best_idx = -1
-        best_area = 0
+        best_score = -1.0
         min_area = max(60, int(0.001 * h * w))
+        pen_words = ("pen", "pencil", "marker", "stylus")
+        wants_pen = any(word in desc for word in pen_words)
         for i in range(1, num_labels):
             area = int(stats[i, cv2.CC_STAT_AREA])
-            if area >= min_area and area > best_area:
-                best_area = area
+            if area < min_area:
+                continue
+
+            # The mock grounder has no semantic model, but it can make a useful
+            # distinction for common tool prompts: pens/pencils are long, thin
+            # components.  Selecting by area alone used to favour a blue book,
+            # screen, or shirt over the actual blue pen.
+            component = np.where(labels == i, 255, 0).astype(np.uint8)
+            contours, _ = cv2.findContours(component, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if not contours:
+                continue
+            rect = cv2.minAreaRect(max(contours, key=cv2.contourArea))
+            side_a, side_b = rect[1]
+            short_side = max(1.0, min(side_a, side_b))
+            aspect = max(side_a, side_b) / short_side
+            extent = area / max(1.0, side_a * side_b)
+
+            if wants_pen:
+                # Reject broad/square blue objects instead of confidently
+                # tracking everything blue.  Keep a modest area term so tiny
+                # blue specks cannot win merely by being thin.
+                if aspect < 2.2:
+                    continue
+                score = (aspect * aspect) * math.sqrt(float(area)) * (0.5 + 0.5 * extent)
+            else:
+                score = float(area)
+
+            # Simple position phrases are deterministic and work without an API.
+            cx = float(centroids[i][0])
+            if "left" in desc:
+                score *= 1.0 + 0.75 * (1.0 - cx / max(1.0, w))
+            elif "right" in desc:
+                score *= 1.0 + 0.75 * (cx / max(1.0, w))
+
+            if score > best_score:
+                best_score = score
                 best_idx = i
 
         if best_idx < 0:
@@ -345,8 +382,11 @@ class VisionGrounder:
             "bbox_norm": [x / w, y / h, (x + bw) / w, (y + bh) / h],
             "positive_points_norm": [[cx / w, cy / h]],
             "negative_points_norm": [],
-            "confidence": 0.9,
-            "attributes": {"mode": "offline-heuristic"},
+            "confidence": 0.82 if wants_pen else 0.9,
+            "attributes": {
+                "mode": "offline-heuristic",
+                "shape_hint": "elongated" if wants_pen else "largest-color-component",
+            },
         }
 
     def _call_vlm_api(

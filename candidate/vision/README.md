@@ -74,7 +74,7 @@ python candidate/vision/test_and_benchmark.py
 ```bash
 python candidate/vision/runner.py --prompt "Find the red coffee mug near the left edge" --video sample.mp4
 ```
-*(Add `--mode mock` to force offline heuristic mode without an API key, or `--show` for a live preview window.)*
+*(Add `--mode mock` to force offline heuristic mode without an API key, or `--show` for a live preview window.)* Mock mode supports color grounding and recognizes elongated shapes for `pen`/`pencil`/`marker`; it intentionally reports `LOST` rather than treating a broad blue object as a pen. For reliable arbitrary-object semantics, set `VISION_API_URL`, `VISION_API_KEY`, and `VISION_MODEL` and use `--mode api` (or `--mode auto`).
 
 ### 3. Run on a Live Webcam
 ```bash

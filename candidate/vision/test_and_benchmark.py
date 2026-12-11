@@ -128,6 +128,19 @@ class TestLevel3Vision(unittest.TestCase):
         geom = compute_mask_geometry(tracked)
         self.assertLess(math.hypot(geom["centroid_px"][0] - 285.0, geom["centroid_px"][1] - 238.0), 8.0)
 
+    def test_mock_blue_pen_rejects_large_blue_distractor(self) -> None:
+        """Offline prompts for a pen select the elongated blue component, not a blue block."""
+        frame = np.full((360, 640, 3), 210, dtype=np.uint8)
+        cv2.rectangle(frame, (40, 60), (260, 230), (220, 100, 25), -1)  # broad blue distractor
+        pen = ((450.0, 190.0), (170.0, 18.0), -18.0)
+        cv2.fillPoly(frame, [np.int32(np.round(cv2.boxPoints(pen)))], (220, 100, 25))
+        result = VisionGrounder(mode="mock").ground(frame, "Find blue pen")
+        self.assertTrue(result.found)
+        self.assertIsNotNone(result.bbox)
+        x, y, bw, bh = result.bbox
+        self.assertGreater(x + bw / 2.0, 350.0, "Expected the thin pen, not the large blue block")
+        self.assertGreater(max(bw, bh) / min(bw, bh), 2.2)
+
     def test_invalid_grounding_responses(self) -> None:
         """Missing API credentials and malformed JSON must fail cleanly without crashing."""
         g_missing = VisionGrounder(mode="api", api_url="", api_key="")
