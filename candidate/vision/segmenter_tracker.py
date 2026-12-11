@@ -20,16 +20,29 @@ STATUS_LOST = "LOST"
 _KERNEL_OPEN = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
 _KERNEL_CLOSE = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
 
+_COLOR_RANGES = {
+    "blue": [(np.array([88, 40, 25]), np.array([140, 255, 255]))],
+    "green": [(np.array([38, 55, 35]), np.array([88, 255, 255]))],
+    "yellow": [(np.array([18, 65, 65]), np.array([38, 255, 255]))],
+    "orange": [(np.array([8, 85, 65]), np.array([25, 255, 255]))],
+    "red": [
+        (np.array([0, 70, 55]), np.array([14, 255, 255])),
+        (np.array([165, 70, 55]), np.array([180, 255, 255])),
+    ],
+}
+
 
 def clean_binary_mask(
     raw_mask: np.ndarray,
     pred_center: Optional[Tuple[float, float]] = None,
     max_jump_px: Optional[float] = None,
     min_area_px: int = 60,
+    prior_mask: Optional[np.ndarray] = None,
+    expected_aspect: Optional[float] = None,
 ) -> np.ndarray:
     """
-    Apply morphological opening/closing and connected-component selection
-    to isolate the best target binary mask (uint8, values 0 or 255).
+    Apply morphology and choose the component that best matches target location,
+    prior overlap, and (when known) its initialized shape.
     """
     if raw_mask is None or raw_mask.size == 0:
         return np.zeros((1, 1), dtype=np.uint8)
@@ -56,6 +69,24 @@ def clean_binary_mask(
             score = area / (1.0 + 0.02 * dist)
         else:
             score = float(area)
+
+        component = (labels == idx).astype(np.uint8)
+        if prior_mask is not None and prior_mask.shape == closed.shape:
+            overlap = int(np.count_nonzero((component > 0) & (prior_mask > 0)))
+            union = area + int(cv2.countNonZero(prior_mask)) - overlap
+            # Strongly prefer the object continuous with last frame.  A nearby
+            # same-colour item has little/no overlap and cannot steal the track.
+            score *= 1.0 + 5.0 * (overlap / max(1, union))
+        if expected_aspect is not None and expected_aspect > 1.05:
+            component_u8 = component * 255
+            contours, _ = cv2.findContours(component_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if contours:
+                side_a, side_b = cv2.minAreaRect(max(contours, key=cv2.contourArea))[1]
+                measured_aspect = max(side_a, side_b) / max(1.0, min(side_a, side_b))
+                # Keep a pen-like target pen-like, but permit ordinary perspective
+                # and segmentation variation rather than imposing a hard cutoff.
+                shape_ratio = min(measured_aspect, expected_aspect) / max(measured_aspect, expected_aspect)
+                score *= 0.20 + 0.80 * shape_ratio
         if score > best_score:
             best_score = score
             best_idx = idx
@@ -173,6 +204,21 @@ class SegmenterTracker:
         self.target_hist: Optional[np.ndarray] = None
         self.fg_lab_mean: Optional[np.ndarray] = None
         self.bg_lab_mean: Optional[np.ndarray] = None
+        self.target_aspect: Optional[float] = None
+        self.target_color: Optional[str] = None
+
+    @staticmethod
+    def _color_from_grounding(grounding: GroundingResult) -> Optional[str]:
+        """Infer an explicit color constraint from a prompt/VLM attributes."""
+        declared = str(grounding.attributes.get("color", "")).lower()
+        text = f"{grounding.target_description} {declared}".lower()
+        return next((name for name in _COLOR_RANGES if name in text), None)
+
+    def _matches_target_color(self, hsv: np.ndarray) -> np.ndarray:
+        if self.target_color is None:
+            return np.full(hsv.shape[:2], 255, dtype=np.uint8)
+        masks = [cv2.inRange(hsv, low, high) for low, high in _COLOR_RANGES[self.target_color]]
+        return masks[0] if len(masks) == 1 else cv2.bitwise_or(masks[0], masks[1])
 
     def initialize_from_grounding(
         self, frame: np.ndarray, grounding: GroundingResult
@@ -183,6 +229,8 @@ class SegmenterTracker:
         """
         if not grounding.found or grounding.bbox is None:
             return None
+
+        self.target_color = self._color_from_grounding(grounding)
 
         h, w = frame.shape[:2]
         gx, gy, gw, gh = grounding.bbox
@@ -271,6 +319,11 @@ class SegmenterTracker:
         area = int(cv2.countNonZero(cleaned))
         if area < self.min_area_px:
             return None
+
+        contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours:
+            side_a, side_b = cv2.minAreaRect(max(contours, key=cv2.contourArea))[1]
+            self.target_aspect = max(side_a, side_b) / max(1.0, min(side_a, side_b))
 
         self._update_appearance_model(frame, cleaned, (rx1, ry1, rx2, ry2))
         self._commit_valid_mask(frame, cleaned)
@@ -438,7 +491,11 @@ class SegmenterTracker:
         roi_zone = cv2.dilate(roi_prior, dil_k)
         score = np.where(roi_prior > 0, score + 22.0, np.where(roi_zone > 0, score + 8.0, score * 0.58))
 
-        roi_bin = (score >= 120.0).astype(np.uint8) * 255
+        # A prompt such as "blue pen" must never become a skin/face track just
+        # because its Lab contrast or old spatial prior is favourable.  This is
+        # intentionally a hard gate; if blue pixels disappear we report LOST.
+        color_ok = self._matches_target_color(roi_hsv)
+        roi_bin = ((score >= 120.0) & (color_ok > 0)).astype(np.uint8) * 255
         full_raw = np.zeros((h, w), dtype=np.uint8)
         full_raw[ry1:ry2, rx1:rx2] = roi_bin
 
@@ -447,6 +504,8 @@ class SegmenterTracker:
             pred_center=(pred_cx, pred_cy),
             max_jump_px=max_jump,
             min_area_px=min_area,
+            prior_mask=warped_prev,
+            expected_aspect=self.target_aspect,
         )
         area = int(cv2.countNonZero(cleaned))
 
@@ -479,3 +538,5 @@ class SegmenterTracker:
             self.prev_pts = None
             self.prev_centroid = None
             self.smoothed_area = None
+            self.target_aspect = None
+            self.target_color = None

@@ -141,6 +141,37 @@ class TestLevel3Vision(unittest.TestCase):
         self.assertGreater(x + bw / 2.0, 350.0, "Expected the thin pen, not the large blue block")
         self.assertGreater(max(bw, bh) / min(bw, bh), 2.2)
 
+    def test_tracker_keeps_pen_when_blue_distractor_enters_roi(self) -> None:
+        """A nearby blue block must not steal an already initialized pen track."""
+        tracker = SegmenterTracker(min_area_px=60)
+        bg = np.full((480, 640, 3), 205, dtype=np.uint8)
+        frame1 = bg.copy()
+        pen1 = ((270.0, 240.0), (150.0, 18.0), 12.0)
+        cv2.fillPoly(frame1, [np.int32(np.round(cv2.boxPoints(pen1)))], (220, 100, 25))
+        initial = VisionGrounder(mode="mock").ground(frame1, "Find blue pen")
+        self.assertIsNotNone(tracker.initialize_from_grounding(frame1, initial))
+
+        frame2 = bg.copy()
+        pen2 = ((280.0, 242.0), (150.0, 18.0), 14.0)
+        cv2.fillPoly(frame2, [np.int32(np.round(cv2.boxPoints(pen2)))], (220, 100, 25))
+        cv2.rectangle(frame2, (365, 185), (430, 285), (220, 100, 25), -1)  # same-colour distractor
+        tracked = tracker.step(frame2)
+        self.assertIsNotNone(tracked)
+        geom = compute_mask_geometry(tracked)
+        self.assertLess(math.hypot(geom["centroid_px"][0] - 280.0, geom["centroid_px"][1] - 242.0), 15.0)
+
+    def test_colored_target_does_not_track_skin_or_face(self) -> None:
+        """When a blue pen leaves, skin-coloured replacement pixels yield a miss."""
+        tracker = SegmenterTracker(min_area_px=60, max_occlusion_frames=1)
+        frame1 = np.full((480, 640, 3), 205, dtype=np.uint8)
+        cv2.rectangle(frame1, (230, 210), (390, 232), (220, 100, 25), -1)
+        result = VisionGrounder(mode="mock").ground(frame1, "Find blue pen")
+        self.assertIsNotNone(tracker.initialize_from_grounding(frame1, result))
+        face_only = np.full((480, 640, 3), 205, dtype=np.uint8)
+        cv2.ellipse(face_only, (310, 220), (85, 105), 0, 0, 360, (105, 155, 205), -1)
+        self.assertIsNone(tracker.step(face_only))
+        self.assertEqual(tracker.status, STATUS_REACQUIRING)
+
     def test_invalid_grounding_responses(self) -> None:
         """Missing API credentials and malformed JSON must fail cleanly without crashing."""
         g_missing = VisionGrounder(mode="api", api_url="", api_key="")
