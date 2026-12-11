@@ -1,0 +1,130 @@
+{
+  "timestamp": "2026-12-11T05:58:41.819Z",
+  "scenarios": [
+    "baseline",
+    "custom_dual_corridor",
+    "obstacle_barrier",
+    "obstacle_inner_block",
+    "obstacle_pillar_shifted",
+    "soak_test_fault",
+    "efficiency_corridor"
+  ],
+  "runsPerScenario": 5,
+  "startSeed": 100,
+  "savedAsBaseline": false,
+  "aggregate": {
+    "totalRuns": 35,
+    "successes": 35,
+    "successRate": 1,
+    "avgSimTime": 5.2218,
+    "avgJointMovement": 9.6395,
+    "avgPathLength": 1.8881,
+    "avgCommandCount": 8.57,
+    "totalCollisions": 0,
+    "totalViolations": 0
+  },
+  "perScenario": {
+    "baseline": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 4.3352,
+      "avgJointMovement": 6.4734,
+      "avgPathLength": 1.5565,
+      "avgCommandCount": 7,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0
+    },
+    "custom_dual_corridor": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 6.2245,
+      "avgJointMovement": 13.0813,
+      "avgPathLength": 2.5186,
+      "avgCommandCount": 10,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0
+    },
+    "obstacle_barrier": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 4.8674,
+      "avgJointMovement": 8.7629,
+      "avgPathLength": 1.7498,
+      "avgCommandCount": 8,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0
+    },
+    "obstacle_inner_block": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 5.1574,
+      "avgJointMovement": 10.7931,
+      "avgPathLength": 2.2449,
+      "avgCommandCount": 8,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0
+    },
+    "obstacle_pillar_shifted": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 5.0302,
+      "avgJointMovement": 10.4846,
+      "avgPathLength": 1.6769,
+      "avgCommandCount": 8,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0
+    },
+    "soak_test_fault": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 5.5894,
+      "avgJointMovement": 9.305,
+      "avgPathLength": 1.7756,
+      "avgCommandCount": 10,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0.00825
+    },
+    "efficiency_corridor": {
+      "runs": 5,
+      "successes": 5,
+      "successRate": 1,
+      "avgSimTime": 5.3485,
+      "avgJointMovement": 8.5759,
+      "avgPathLength": 1.6944,
+      "avgCommandCount": 9,
+      "totalCollisions": 0,
+      "totalViolations": 0,
+      "avgPlacementErrorXY": 0
+    }
+  },
+  "baselineComparison": {
+    "baselineSavedAt": "2026-12-11T05:55:00.968Z",
+    "simTimeImprovementPct": 25.48,
+    "jointMovementImprovementPct": 1.83,
+    "pathLengthImprovementPct": 5.21,
+    "commandCountImprovementPct": 9.12,
+    "baselineAggregate": {
+      "totalRuns": 35,
+      "successes": 35,
+      "successRate": 1,
+      "avgSimTime": 7.0072,
+      "avgJointMovement": 9.8187,
+      "avgPathLength": 1.9919,
+      "avgCommandCount": 9.43,
+      "totalCollisions": 0,
+      "totalViolations": 0
+    }
+  }
+}

@@ -29,7 +29,6 @@ from strategies.perception import (  # noqa: E402
     scan_world,
 )
 from strategies.planner import (  # noqa: E402
-    is_segment_clear,
     plan_joint_path,
     solve_valid_ik_branches,
     visualize_joint_path,
@@ -44,7 +43,7 @@ def _choose_hover_config(
     seed_joints: list[float],
 ) -> tuple[list[float], list[float]]:
     """Select the lowest-cost collision-free hover pose above [x, y, base_z]."""
-    for dz in (0.14, 0.18, 0.24, 0.10):
+    for dz in (0.08, 0.12, 0.18, 0.24):
         pos = [xy[0], xy[1], base_z + dz]
         branches = solve_valid_ik_branches(client, pos, yaw, seed_joints, safety_margin=0.002)
         if branches:
@@ -82,17 +81,17 @@ def run_mission(client: AtlasClient) -> None:
         client, q_home, p_home, q_pick_hover, pick_hover_pos, obj_yaw, env
     )
     visualize_joint_path(client, q_home, path_to_pick)
-    move_joint_path(client, path_to_pick, speed_scale=0.9)
+    move_joint_path(client, path_to_pick, speed_scale=1.0)
 
     # 2. Descend to grasp pose (using fresh sensed pose directly, no arbitrary XY offset)
-    move_to_pose_checked(client, obj_pos, obj_yaw, speed_scale=0.5, mode="linear")
+    move_to_pose_checked(client, obj_pos, obj_yaw, speed_scale=0.9, mode="linear")
 
     # 3. Grasp with slip-fault recovery & inspect_gripper verification
     grip = grasp_with_recovery(client, obj_id, pick_hover_pos[2])
     print(f"[mission] Grasped {obj_id} (quality={grip.get('graspQuality')})")
 
     # 4. Lift to pick hover (check_collision now accounts for carried box)
-    move_to_pose_checked(client, pick_hover_pos, obj_yaw, speed_scale=0.6, mode="linear")
+    move_to_pose_checked(client, pick_hover_pos, obj_yaw, speed_scale=1.0, mode="linear")
     cur_state = client.get_robot_state()["data"]
     q_cur = cur_state["joints"]
     p_cur = cur_state["endEffectorPose"]["position"]
@@ -105,12 +104,12 @@ def run_mission(client: AtlasClient) -> None:
         client, q_cur, p_cur, q_dest_hover, dest_hover_pos, dest_yaw, env
     )
     visualize_joint_path(client, q_cur, path_to_dest)
-    move_joint_path(client, path_to_dest, speed_scale=0.85)
+    move_joint_path(client, path_to_dest, speed_scale=1.0)
 
     # 6. Descend to safe release height (4 mm above resting center = 4 mm above surface)
     release_z = dest["surfaceZ"] + obj_size[2] * 0.5 + 0.004
     release_pos = [dest_pos[0], dest_pos[1], release_z]
-    move_to_pose_checked(client, release_pos, dest_yaw, speed_scale=0.45, mode="linear")
+    move_to_pose_checked(client, release_pos, dest_yaw, speed_scale=0.85, mode="linear")
 
     # 7. Release & verify mission status
     status = release_and_verify(client, obj_id)
@@ -118,12 +117,6 @@ def run_mission(client: AtlasClient) -> None:
         f"[mission] Released {obj_id} | success={status.get('success')} "
         f"| reason={status.get('reason')} | placementError={status.get('placementError')}"
     )
-
-    # 8. Retract cleanly to destination hover if clear
-    q_after = client.get_joint_positions()["data"]
-    ok_retract, _, _ = is_segment_clear(client, q_after, q_dest_hover)
-    if ok_retract:
-        move_joint_path(client, [q_dest_hover], speed_scale=0.8)
 
     if not status.get("success"):
         raise RuntimeError(f"Mission failed: {status.get('reason')} | {status.get('criteria')}")

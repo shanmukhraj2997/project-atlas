@@ -107,8 +107,8 @@ def _generate_candidate_waypoints(
 
     candidates: List[List[float]] = []
 
-    # 1. Overhead midpoint candidates + start/goal vertical-lateral pullbacks
-    for z in (0.45, 0.58, 0.70, 0.82):
+    # 1. Overhead & mid-corridor midpoint candidates + start/goal vertical-lateral pullbacks
+    for z in (0.36, 0.42, 0.48, 0.56, 0.68, 0.80):
         candidates.append(clamp_to_workspace([mx, my, z], ws))
     for dy_off in (-0.22, 0.22):
         candidates.append(clamp_to_workspace([p_start[0], p_start[1] + dy_off, p_start[2]], ws))
@@ -273,7 +273,7 @@ def plan_joint_path(
     p_goal: List[float],
     yaw: float,
     env: Dict[str, Any],
-    safety_margin: float = 0.004,
+    safety_margin: float = 0.002,
 ) -> List[List[float]]:
     """Plan a collision-free joint-space path from q_start to q_goal."""
     # 1. Direct segment check
