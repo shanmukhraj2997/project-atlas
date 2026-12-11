@@ -3,32 +3,50 @@
  *
  * Persistent JSON-backed knowledge store (`candidate/black-box/handover.json`)
  * supporting save, list, keyword/status/category query, and handover summary export.
+ * Browser-safe: uses dynamic Node fs/path imports in Node.js and fetch() in Vite/browser.
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STORE_PATH = path.join(__dirname, 'handover.json');
+const IS_NODE = typeof process !== 'undefined' && Boolean(process.versions?.node);
 
 export const BLACK_BOX_STATUS = {
   implemented: true,
-  storePath: STORE_PATH,
+  storePath: 'candidate/black-box/handover.json',
   message: 'Level 2 Black Box persistent handover store is active.',
 };
 
-function readStore() {
-  if (!fs.existsSync(STORE_PATH)) {
-    return { schemaVersion: 1, updatedAt: new Date().toISOString(), systemSummary: {}, entries: [] };
-  }
-  const raw = fs.readFileSync(STORE_PATH, 'utf8');
-  return JSON.parse(raw);
+async function getNodeContext() {
+  const [{ default: fs }, { default: path }, { fileURLToPath }] = await Promise.all([
+    import(/* @vite-ignore */ 'node:fs'),
+    import(/* @vite-ignore */ 'node:path'),
+    import(/* @vite-ignore */ 'node:url'),
+  ]);
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  return { fs, storePath: path.join(dir, 'handover.json') };
 }
 
-function writeStore(store) {
+async function readStore() {
+  if (IS_NODE) {
+    const { fs, storePath } = await getNodeContext();
+    if (!fs.existsSync(storePath)) {
+      return { schemaVersion: 1, updatedAt: new Date().toISOString(), systemSummary: {}, entries: [] };
+    }
+    return JSON.parse(fs.readFileSync(storePath, 'utf8'));
+  }
+
+  // Browser fallback: fetch handover.json served by Vite from /candidate/black-box/handover.json
+  const res = await fetch('/candidate/black-box/handover.json');
+  if (!res.ok) {
+    return { schemaVersion: 1, updatedAt: new Date().toISOString(), systemSummary: {}, entries: [] };
+  }
+  return res.json();
+}
+
+async function writeStore(store) {
   store.updatedAt = new Date().toISOString();
-  fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2) + '\n', 'utf8');
+  if (IS_NODE) {
+    const { fs, storePath } = await getNodeContext();
+    fs.writeFileSync(storePath, JSON.stringify(store, null, 2) + '\n', 'utf8');
+  }
 }
 
 /**
@@ -43,14 +61,14 @@ export async function saveEntry(entry) {
       message: 'Entry must include id, claim, and status (VERIFIED, OUTDATED, INCORRECT / FALSE, UNVERIFIED).',
     };
   }
-  const store = readStore();
+  const store = await readStore();
   const idx = store.entries.findIndex((e) => e.id === entry.id);
   if (idx >= 0) {
     store.entries[idx] = { ...store.entries[idx], ...entry };
   } else {
     store.entries.push(entry);
   }
-  writeStore(store);
+  await writeStore(store);
   return { ok: true, implemented: true, entry, total: store.entries.length };
 }
 
@@ -58,7 +76,7 @@ export async function saveEntry(entry) {
  * List all stored engineering context entries.
  */
 export async function listEntries() {
-  const store = readStore();
+  const store = await readStore();
   return {
     ok: true,
     implemented: true,
@@ -73,7 +91,7 @@ export async function listEntries() {
  * @param {object} query
  */
 export async function queryEntries(query = {}) {
-  const store = readStore();
+  const store = await readStore();
   const keyword = (query.keyword || '').toLowerCase().trim();
   const status = (query.status || '').toLowerCase().trim();
   const category = (query.category || '').toLowerCase().trim();
@@ -104,7 +122,7 @@ export async function queryEntries(query = {}) {
  * Generate a concise shift-handover summary for a fresh engineering / AI agent session.
  */
 export async function exportHandover() {
-  const store = readStore();
+  const store = await readStore();
   const byStatus = {
     verified: store.entries.filter((e) => e.status === 'VERIFIED'),
     outdated: store.entries.filter((e) => e.status === 'OUTDATED'),
