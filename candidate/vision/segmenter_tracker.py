@@ -198,8 +198,8 @@ class SegmenterTracker:
         if rw < 12 or rh < 12:
             return None
 
-        # Downscale ROI for fast CPU GrabCut (<= 180 px on longest side)
-        scale = min(1.0, 180.0 / float(max(rw, rh)))
+        # Downscale ROI for fast CPU GrabCut (<= 260 px on longest side to preserve thin objects)
+        scale = min(1.0, 260.0 / float(max(rw, rh)))
         if scale < 1.0:
             sw = max(12, int(round(rw * scale)))
             sh = max(12, int(round(rh * scale)))
@@ -219,16 +219,33 @@ class SegmenterTracker:
         bg_model = np.zeros((1, 65), dtype=np.float64)
         fg_model = np.zeros((1, 65), dtype=np.float64)
 
+        has_seed_pts = bool(grounding.positive_points or grounding.negative_points)
         try:
-            cv2.grabCut(
-                roi_small,
-                gc_mask,
-                (rect_x, rect_y, rect_w, rect_h),
-                bg_model,
-                fg_model,
-                self.grabcut_iters,
-                cv2.GC_INIT_WITH_RECT,
-            )
+            if has_seed_pts:
+                gc_mask[:, :] = cv2.GC_BGD
+                gc_mask[rect_y : rect_y + rect_h, rect_x : rect_x + rect_w] = cv2.GC_PR_FGD
+                rad = max(2, int(round(4 * scale)))
+                for px, py in grounding.positive_points:
+                    sx = max(0, min(sw - 1, int(round((px - rx1) * scale))))
+                    sy = max(0, min(sh - 1, int(round((py - ry1) * scale))))
+                    cv2.circle(gc_mask, (sx, sy), rad, int(cv2.GC_FGD), -1)
+                for px, py in grounding.negative_points:
+                    sx = max(0, min(sw - 1, int(round((px - rx1) * scale))))
+                    sy = max(0, min(sh - 1, int(round((py - ry1) * scale))))
+                    cv2.circle(gc_mask, (sx, sy), rad, int(cv2.GC_BGD), -1)
+                cv2.grabCut(
+                    roi_small, gc_mask, (0, 0, 1, 1), bg_model, fg_model, self.grabcut_iters, cv2.GC_INIT_WITH_MASK
+                )
+            else:
+                cv2.grabCut(
+                    roi_small,
+                    gc_mask,
+                    (rect_x, rect_y, rect_w, rect_h),
+                    bg_model,
+                    fg_model,
+                    self.grabcut_iters,
+                    cv2.GC_INIT_WITH_RECT,
+                )
             fg_small = np.where(
                 (gc_mask == cv2.GC_FGD) | (gc_mask == cv2.GC_PR_FGD), 255, 0
             ).astype(np.uint8)
@@ -260,24 +277,39 @@ class SegmenterTracker:
         return cleaned
 
     def _update_appearance_model(
-        self, frame: np.ndarray, mask: np.ndarray, roi_bounds: Tuple[int, int, int, int]
+        self,
+        frame: np.ndarray,
+        mask: np.ndarray,
+        roi_bounds: Tuple[int, int, int, int],
+        ema_alpha: float = 1.0,
     ) -> None:
         rx1, ry1, rx2, ry2 = roi_bounds
         roi_bgr = frame[ry1:ry2, rx1:rx2]
         roi_mask = mask[ry1:ry2, rx1:rx2]
 
         roi_hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
-        hist = cv2.calcHist([roi_hsv], [0, 1], roi_mask, [16, 16], [0, 180, 0, 256])
+        hist = cv2.calcHist([roi_hsv], [0, 1], roi_mask, [24, 16], [0, 180, 0, 256])
         cv2.normalize(hist, hist, 0, 255, cv2.NORM_MINMAX)
-        self.target_hist = hist
+        if self.target_hist is None or ema_alpha >= 0.99:
+            self.target_hist = hist
+        else:
+            self.target_hist = cv2.addWeighted(self.target_hist, 1.0 - ema_alpha, hist, ema_alpha, 0.0)
 
         roi_lab = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
         fg_pixels = roi_lab[roi_mask > 0]
         bg_pixels = roi_lab[roi_mask == 0]
         if len(fg_pixels) > 0:
-            self.fg_lab_mean = np.mean(fg_pixels, axis=0)
+            fg_new = np.mean(fg_pixels, axis=0)
+            self.fg_lab_mean = (
+                fg_new if self.fg_lab_mean is None or ema_alpha >= 0.99
+                else (1.0 - ema_alpha) * self.fg_lab_mean + ema_alpha * fg_new
+            )
         if len(bg_pixels) > 0:
-            self.bg_lab_mean = np.mean(bg_pixels, axis=0)
+            bg_new = np.mean(bg_pixels, axis=0)
+            self.bg_lab_mean = (
+                bg_new if self.bg_lab_mean is None or ema_alpha >= 0.99
+                else (1.0 - ema_alpha) * self.bg_lab_mean + ema_alpha * bg_new
+            )
 
     def _commit_valid_mask(self, frame: np.ndarray, mask: np.ndarray) -> None:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -298,6 +330,52 @@ class SegmenterTracker:
         self.status = STATUS_TRACKING
         self.loss_streak = 0
 
+    def _estimate_motion(
+        self, gray: np.ndarray, width: int, height: int
+    ) -> Tuple[np.ndarray, float, float]:
+        """Return a conservative target-local affine transform and its translation.
+
+        A median translation is sufficient for a fixed camera, but it causes the
+        mask prior to lag when a hand rotates or changes the apparent scale of an
+        object.  Estimate a partial affine transform from target-only LK points,
+        rejecting implausible fits before they can pull the track to a distractor.
+        """
+        affine = np.float32([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
+        if self.prev_gray is None or self.prev_pts is None or len(self.prev_pts) < 3:
+            return affine, 0.0, 0.0
+
+        next_pts, st, _ = cv2.calcOpticalFlowPyrLK(
+            self.prev_gray, gray, self.prev_pts, None, winSize=(15, 15), maxLevel=2
+        )
+        if next_pts is None or st is None:
+            return affine, 0.0, 0.0
+
+        good_new = next_pts[st.flatten() == 1].reshape(-1, 2)
+        good_old = self.prev_pts[st.flatten() == 1].reshape(-1, 2)
+        if len(good_new) < 3:
+            return affine, 0.0, 0.0
+
+        deltas = good_new - good_old
+        dx, dy = float(np.median(deltas[:, 0])), float(np.median(deltas[:, 1]))
+        if len(good_new) >= 4:
+            candidate, inliers = cv2.estimateAffinePartial2D(
+                good_old, good_new, method=cv2.RANSAC, ransacReprojThreshold=3.0,
+                maxIters=500, confidence=0.98, refineIters=5,
+            )
+            if candidate is not None and inliers is not None and int(inliers.sum()) >= 3:
+                a, b = float(candidate[0, 0]), float(candidate[0, 1])
+                scale = math.hypot(a, b)
+                rotation_deg = abs(math.degrees(math.atan2(b, a)))
+                trans = math.hypot(float(candidate[0, 2]), float(candidate[1, 2]))
+                # Per-frame limits protect against LK points leaking to background.
+                if 0.80 <= scale <= 1.25 and rotation_deg <= 25.0 and trans <= 0.30 * math.hypot(width, height):
+                    affine = candidate.astype(np.float32)
+                    dx, dy = float(affine[0, 2]), float(affine[1, 2])
+                    return affine, dx, dy
+
+        affine[0, 2], affine[1, 2] = dx, dy
+        return affine, dx, dy
+
     def step(self, frame: np.ndarray) -> Optional[np.ndarray]:
         """
         Propagate and segment the target on the next frame without blocking.
@@ -317,26 +395,16 @@ class SegmenterTracker:
             return None
 
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        dx, dy = 0.0, 0.0
-
-        # 1. Sparse LK Optical Flow prediction
-        if self.prev_gray is not None and self.prev_pts is not None and len(self.prev_pts) >= 4:
-            next_pts, st, _ = cv2.calcOpticalFlowPyrLK(
-                self.prev_gray, gray, self.prev_pts, None, winSize=(15, 15), maxLevel=2
-            )
-            if next_pts is not None and st is not None:
-                good_new = next_pts[st.flatten() == 1]
-                good_old = self.prev_pts[st.flatten() == 1]
-                if len(good_new) >= 3:
-                    deltas = good_new.reshape(-1, 2) - good_old.reshape(-1, 2)
-                    dx = float(np.median(deltas[:, 0]))
-                    dy = float(np.median(deltas[:, 1]))
-
-        bx, by, bw, bh = self.prev_bbox
-        pred_cx = self.prev_centroid[0] + dx
-        pred_cy = self.prev_centroid[1] + dy
-        pred_x = int(round(bx + dx))
-        pred_y = int(round(by + dy))
+        # 1. Sparse LK + RANSAC affine prediction.  The warped mask supplies a
+        # strong shape/location prior while still allowing new boundary pixels.
+        motion, dx, dy = self._estimate_motion(gray, w, h)
+        warped_prev = cv2.warpAffine(self.prev_mask, motion, (w, h), flags=cv2.INTER_NEAREST)
+        warped_geom = compute_mask_geometry(warped_prev)
+        if warped_geom["bbox"] is None or warped_geom["centroid_px"] is None:
+            self._handle_miss()
+            return None
+        pred_x, pred_y, bw, bh = warped_geom["bbox"]
+        pred_cx, pred_cy = warped_geom["centroid_px"]
 
         pad = max(28, int(0.6 * max(bw, bh)))
         rx1 = max(0, pred_x - pad)
@@ -355,10 +423,20 @@ class SegmenterTracker:
 
         if self.fg_lab_mean is not None and self.bg_lab_mean is not None:
             roi_lab = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
-            d_fg = np.linalg.norm(roi_lab - self.fg_lab_mean, axis=2)
-            d_bg = np.linalg.norm(roi_lab - self.bg_lab_mean, axis=2)
+            # Emphasize chroma (a, b) over luminance (L) for webcam shadow/exposure invariance
+            lab_weights = np.array([0.45, 1.35, 1.35], dtype=np.float32)
+            d_fg = np.linalg.norm((roi_lab - self.fg_lab_mean) * lab_weights, axis=2)
+            d_bg = np.linalg.norm((roi_lab - self.bg_lab_mean) * lab_weights, axis=2)
             lab_prob = np.clip((d_bg - d_fg) * 6.0 + 128.0, 0.0, 255.0)
-            score = 0.55 * score + 0.45 * lab_prob
+            score = 0.50 * score + 0.50 * lab_prob
+
+        # Soft spatial gate from the affine-warped mask.  The inner prior gets a
+        # small boost; pixels just outside it are still considered for natural
+        # expansion caused by perspective changes or imperfect VLM boxes.
+        roi_prior = warped_prev[ry1:ry2, rx1:rx2]
+        dil_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+        roi_zone = cv2.dilate(roi_prior, dil_k)
+        score = np.where(roi_prior > 0, score + 22.0, np.where(roi_zone > 0, score + 8.0, score * 0.58))
 
         roi_bin = (score >= 120.0).astype(np.uint8) * 255
         full_raw = np.zeros((h, w), dtype=np.uint8)
@@ -382,6 +460,10 @@ class SegmenterTracker:
             if ratio < 0.25 or ratio > 3.5:
                 self._handle_miss()
                 return None
+
+        # Gentle online appearance adaptation when mask agrees cleanly with prior
+        if self.smoothed_area is not None and 0.65 <= (area / self.smoothed_area) <= 1.45:
+            self._update_appearance_model(frame, cleaned, (rx1, ry1, rx2, ry2), ema_alpha=0.10)
 
         self._commit_valid_mask(frame, cleaned)
         return cleaned

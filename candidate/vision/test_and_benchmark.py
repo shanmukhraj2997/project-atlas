@@ -109,6 +109,25 @@ class TestLevel3Vision(unittest.TestCase):
         self.assertIsNone(tracker.step(blank))
         self.assertEqual(tracker.status, STATUS_LOST)
 
+    def test_affine_motion_capture_tracks_rotation(self) -> None:
+        """Target-local LK/RANSAC prediction should retain a rotating object."""
+        tracker = SegmenterTracker(min_area_px=60)
+        base = np.full((480, 640, 3), 205, dtype=np.uint8)
+        cv2.rectangle(base, (40, 40), (45, 45), (80, 80, 80), -1)  # background feature
+        frame1 = base.copy()
+        shape = create_rotated_shape_mask(640, 480, (260.0, 220.0), (120.0, 54.0), 15.0)
+        frame1[shape > 0] = (30, 35, 220)
+        g_res = VisionGrounder(mode="mock").ground(frame1, "red object")
+        self.assertIsNotNone(tracker.initialize_from_grounding(frame1, g_res))
+
+        frame2 = base.copy()
+        expected = create_rotated_shape_mask(640, 480, (285.0, 238.0), (120.0, 54.0), 35.0)
+        frame2[expected > 0] = (30, 35, 220)
+        tracked = tracker.step(frame2)
+        self.assertIsNotNone(tracked)
+        geom = compute_mask_geometry(tracked)
+        self.assertLess(math.hypot(geom["centroid_px"][0] - 285.0, geom["centroid_px"][1] - 238.0), 8.0)
+
     def test_invalid_grounding_responses(self) -> None:
         """Missing API credentials and malformed JSON must fail cleanly without crashing."""
         g_missing = VisionGrounder(mode="api", api_url="", api_key="")

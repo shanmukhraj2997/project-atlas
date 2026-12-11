@@ -190,9 +190,15 @@ class VisionGrounder:
         mock_fn: Optional[Callable[[np.ndarray, str], Dict[str, Any]]] = None,
     ) -> None:
         load_dotenv_if_present()
-        self.api_url = (api_url or os.environ.get("VISION_API_URL") or "").strip()
-        self.api_key = (api_key or os.environ.get("VISION_API_KEY") or "").strip()
-        self.model = (model or os.environ.get("VISION_MODEL") or "gpt-4o-mini").strip()
+        self.api_url = (
+            api_url if api_url is not None else (os.environ.get("VISION_API_URL") or "")
+        ).strip()
+        self.api_key = (
+            api_key if api_key is not None else (os.environ.get("VISION_API_KEY") or "")
+        ).strip()
+        self.model = (
+            model if model is not None else (os.environ.get("VISION_MODEL") or "gpt-4o-mini")
+        ).strip()
         self.timeout_s = timeout_s
         self.mock_fn = mock_fn
 
@@ -213,13 +219,17 @@ class VisionGrounder:
             '  "found": true or false,\n'
             '  "target_description": "concise description",\n'
             '  "bbox_norm": [x_min, y_min, x_max, y_max],\n'
-            '  "positive_points_norm": [[x, y]],\n'
-            '  "negative_points_norm": [[x, y]],\n'
+            '  "positive_points_norm": [[x, y], ...],\n'
+            '  "negative_points_norm": [[x, y], ...],\n'
             '  "confidence": 0.0 to 1.0,\n'
             '  "attributes": {"color": "...", "shape": "..."}\n'
             "}\n"
-            "All coordinates must be normalized floats in [0.0, 1.0]. "
-            "If the object is absent, set \"found\": false and \"bbox_norm\": [0, 0, 0, 0]."
+            "Guidelines:\n"
+            "- bbox_norm must be as TIGHT as possible around only the target object (avoid hands/desk).\n"
+            "- positive_points_norm: 1 to 3 points strictly ON the target object.\n"
+            "- negative_points_norm: 1 to 2 points just outside the object on background/hand.\n"
+            "- All coordinates must be normalized floats in [0.0, 1.0].\n"
+            "- If the object is absent, set \"found\": false and \"bbox_norm\": [0, 0, 0, 0]."
         )
 
     def ground(self, frame: np.ndarray, description: str) -> GroundingResult:
@@ -295,7 +305,8 @@ class VisionGrounder:
             m2 = cv2.inRange(hsv, np.array([168, 90, 70]), np.array([180, 255, 255]))
             mask = cv2.bitwise_or(m1, m2)
         elif "blue" in desc:
-            mask = cv2.inRange(hsv, np.array([95, 90, 60]), np.array([135, 255, 255]))
+            # Cover light sky blue through dark navy blue
+            mask = cv2.inRange(hsv, np.array([88, 40, 30]), np.array([138, 255, 255]))
         elif "green" in desc:
             mask = cv2.inRange(hsv, np.array([38, 70, 60]), np.array([85, 255, 255]))
         elif "yellow" in desc or "orange" in desc:
@@ -364,7 +375,11 @@ class VisionGrounder:
                 ],
                 "generationConfig": {"temperature": 0.1},
             }
-            headers = {"Content-Type": "application/json"}
+            headers = {
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "ProjectAtlas-Vision/1.0",
+            }
         else:
             url = self.api_url.rstrip("/")
             if not url.endswith("/chat/completions"):
@@ -387,6 +402,8 @@ class VisionGrounder:
             }
             headers = {
                 "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": "ProjectAtlas-Vision/1.0",
                 "Authorization": f"Bearer {self.api_key}",
             }
 

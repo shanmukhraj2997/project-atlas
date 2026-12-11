@@ -99,6 +99,19 @@ def draw_overlay(
     return vis
 
 
+def _bbox_iou(a: Optional[list[int]], b: Optional[list[int]]) -> float:
+    if not a or not b:
+        return 0.0
+    ax1, ay1, aw, ah = a
+    bx1, by1, bw, bh = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax1 + aw, bx1 + bw), min(ay1 + ah, by1 + bh)
+    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
+    inter = iw * ih
+    union = aw * ah + bw * bh - inter
+    return float(inter) / float(union) if union > 0 else 0.0
+
+
 class VisionPipeline:
     """
     Stateful non-blocking vision pipeline uniting asynchronous VLM grounding
@@ -141,14 +154,19 @@ class VisionPipeline:
         grounded_this_frame = False
 
         if polled is not None:
-            g_res, _submitted_ts, _submitted_idx = polled
+            g_res, _submitted_ts, submitted_idx = polled
             self.last_vlm_sync_ts_ms = float(timestamp)
+            is_stale_keyframe = (idx - submitted_idx) > 15
+            already_tracking = self.tracker.status == STATUS_TRACKING
             if g_res.found:
-                init_mask = self.tracker.initialize_from_grounding(frame, g_res)
-                if init_mask is not None:
-                    mask = init_mask
-                    grounded_this_frame = True
-            elif self.tracker.status != STATUS_TRACKING:
+                # Guard against snapping a healthy live track backward to an old 1.5s VLM frame
+                iou_with_cur = _bbox_iou(self.tracker.prev_bbox, g_res.bbox)
+                if not (already_tracking and is_stale_keyframe and iou_with_cur < 0.12):
+                    init_mask = self.tracker.initialize_from_grounding(frame, g_res)
+                    if init_mask is not None:
+                        mask = init_mask
+                        grounded_this_frame = True
+            elif not already_tracking:
                 self.tracker.status = STATUS_LOST
 
         # 2. Fast local propagation if we didn't just re-initialize from VLM

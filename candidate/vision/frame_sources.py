@@ -74,6 +74,10 @@ class WebcamSource(BaseFrameSource):
         self.cap = cv2.VideoCapture(int(camera_index))
         if not self.cap.isOpened():
             raise RuntimeError(f"Failed to open webcam index {camera_index}")
+        self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        # Flush initial dark/stale frames while camera auto-exposure settles
+        for _ in range(4):
+            self.cap.read()
         self.max_frames = max_frames
         self.fps = self.cap.get(cv2.CAP_PROP_FPS) or 30.0
         self.width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640)
